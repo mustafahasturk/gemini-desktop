@@ -572,3 +572,230 @@ input:checked + .sys-slider:before {
   border-color: var(--sys-primary);
   color: var(--sys-primary);
 }
+
+/* Offline Fallback */
+.offline-container {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--sys-bg);
+}
+
+.offline-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 40px 36px;
+  max-width: 380px;
+  background: rgba(30, 31, 32, 0.6);
+  border: 1px solid var(--sys-border);
+  border-radius: 16px;
+}
+
+.offline-status-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #f28b82;
+  box-shadow: 0 0 12px rgba(242, 139, 130, 0.5);
+}
+
+.offline-card h2 {
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--sys-text);
+}
+
+.offline-card p {
+  font-size: 13.5px;
+  color: var(--sys-text-sub);
+  line-height: 1.5;
+}
+
+/* Extended Settings Controls */
+.list-item-col {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.sys-select,
+.sys-input {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--sys-border);
+  border-radius: 8px;
+  padding: 9px 14px;
+  color: var(--sys-text);
+  font-family: var(--font-family);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.sys-select:focus,
+.sys-input:focus {
+  border-color: var(--sys-primary);
+}
+
+.sys-select option {
+  background: #1e1f20;
+  color: var(--sys-text);
+}
+
+.zoom-control {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sys-range {
+  accent-color: var(--sys-primary);
+  width: 140px;
+  cursor: pointer;
+}
+
+.zoom-value {
+  font-size: 13px;
+  font-family: "Cascadia Code", "Consolas", monospace;
+  color: var(--sys-text);
+  min-width: 44px;
+  text-align: right;
+}
+
+.prefix-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.prefix-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.preset-btn {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--sys-border);
+  border-radius: 6px;
+  padding: 6px 12px;
+  color: var(--sys-text-sub);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.preset-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--sys-text);
+}
+
+.preset-btn.active {
+  background: var(--sys-primary-muted);
+  border-color: var(--sys-primary);
+  color: var(--sys-primary);
+}
+
+/* Profiles */
+.profiles-container {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.profiles-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.profile-chip {
+  display: flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--sys-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.profile-chip.active {
+  background: var(--sys-primary-muted);
+  border-color: var(--sys-primary);
+}
+
+.profile-switch-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: none;
+  padding: 7px 12px;
+  color: var(--sys-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.profile-badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--sys-primary);
+  color: #0d0d0e;
+  font-weight: 600;
+}
+
+.profile-delete-btn {
+  background: none;
+  border: none;
+  border-left: 1px solid var(--sys-border);
+  color: var(--sys-text-sub);
+  padding: 7px 10px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.profile-delete-btn:hover {
+  color: #f28b82;
+  background: rgba(242, 139, 130, 0.1);
+}
+
+.profile-create-row {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+}
+
+.profile-create-row .sys-input {
+  flex: 1;
+}
+
+/* About Updater */
+.about-updater {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.update-feedback {
+  font-size: 13px;
+  color: var(--sys-text-sub);
+}
+
+.update-available-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--sys-primary);
+}
+
+.update-error {
+  color: #f28b82;
+}

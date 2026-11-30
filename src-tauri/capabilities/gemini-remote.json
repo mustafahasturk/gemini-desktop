@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "gemini-remote",
+  "description": "Minimal capability allowing Gemini webview to invoke UI-only custom commands",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["https://gemini.google.com/*"]
+  },
+  "permissions": []
+}

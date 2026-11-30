@@ -2,19 +2,49 @@ import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { useI18n } from "../i18n/i18nContext";
+import { useI18n, Language } from "../i18n/i18nContext";
 import geminiLogo from "../assets/gemini.png";
 
+interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 interface UserSettings {
   shortcut: string;
   toggle_shortcut: string;
   settings_shortcut: string;
+  new_chat_shortcut: string;
+  ask_clipboard_shortcut: string;
+  screenshot_shortcut: string;
+  always_on_top_shortcut: string;
   always_on_top: boolean;
+  app_always_on_top: boolean;
   close_to_tray: boolean;
   start_at_startup: boolean;
   language: string;
-  new_chat_shortcut: string;
+  zoom_level: number;
+  mini_position: string;
+  esc_to_hide_mini: boolean;
+  auto_focus_input: boolean;
+  clipboard_prompt_prefix: string;
+  active_profile: string;
+  profiles: string[];
+  app_bounds?: WindowBounds | null;
+  mini_bounds?: WindowBounds | null;
+}
+
+type EditableSettings = Omit<
+  UserSettings,
+  "active_profile" | "profiles" | "app_bounds" | "mini_bounds"
+>;
+
+interface UpdateCheckResult {
+  status: "available" | "up_to_date" | "unconfigured" | "error";
+  version?: string | null;
+  message: string;
 }
 
 interface SettingsProps {
@@ -22,18 +52,64 @@ interface SettingsProps {
 }
 
 type Section = "shortcuts" | "general" | "language" | "about";
+type RecordingType =
+  | "main"
+  | "toggle"
+  | "settings"
+  | "new_chat"
+  | "ask_clipboard"
+  | "screenshot"
+  | "always_on_top"
+  | null;
+
+const SHORTCUT_DEFAULTS: Record<Exclude<RecordingType, null>, string> = {
+  main: "Alt+Space",
+  toggle: "Alt+F",
+  settings: "Ctrl+.",
+  new_chat: "Alt+N",
+  ask_clipboard: "Alt+Q",
+  screenshot: "Alt+S",
+  always_on_top: "Alt+T",
+};
+
+const SHORTCUT_KEYS: Record<Exclude<RecordingType, null>, keyof EditableSettings> = {
+  main: "shortcut",
+  toggle: "toggle_shortcut",
+  settings: "settings_shortcut",
+  new_chat: "new_chat_shortcut",
+  ask_clipboard: "ask_clipboard_shortcut",
+  screenshot: "screenshot_shortcut",
+  always_on_top: "always_on_top_shortcut",
+};
 
 export function Settings({ onClose }: SettingsProps) {
   const { t, setLanguage } = useI18n();
   const [settings, setSettings] = useState<UserSettings | null>(null);
+  const [dirtyKeys, setDirtyKeys] = useState<Set<keyof EditableSettings>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [activeSection, setActiveSection] = useState<Section>("shortcuts");
-  const [recordingType, setRecordingType] = useState<"main" | "toggle" | "settings" | "new_chat" | null>(null);
+  const [recordingType, setRecordingType] = useState<RecordingType>(null);
   const [appVersion, setAppVersion] = useState<string>("1.0.0");
+  const [newProfileName, setNewProfileName] = useState<string>("");
+  const [updateChecking, setUpdateChecking] = useState<boolean>(false);
+  const [updateInstalling, setUpdateInstalling] = useState<boolean>(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
 
   useEffect(() => {
     import("@tauri-apps/api/app").then(app => app.getVersion()).then(setAppVersion).catch(() => { });
   }, []);
+
+  const updateDraft = <K extends keyof EditableSettings>(
+    key: K,
+    value: EditableSettings[K]
+  ) => {
+    setSettings((prev) => (prev ? { ...prev, [key]: value } : prev));
+    setDirtyKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
 
   const closeWindow = async () => {
     try {
@@ -77,12 +153,8 @@ export function Settings({ onClose }: SettingsProps) {
         keys.push(key);
 
         const newShortcut = keys.join("+");
-        if (settings) {
-          if (recordingType === "main") setSettings({ ...settings, shortcut: newShortcut });
-          else if (recordingType === "toggle") setSettings({ ...settings, toggle_shortcut: newShortcut });
-          else if (recordingType === "settings") setSettings({ ...settings, settings_shortcut: newShortcut });
-          else setSettings({ ...settings, new_chat_shortcut: newShortcut });
-        }
+        const field = SHORTCUT_KEYS[recordingType];
+        updateDraft(field, newShortcut);
         setRecordingType(null);
       }
     };
@@ -107,18 +179,31 @@ export function Settings({ onClose }: SettingsProps) {
       setSettings({ ...s, start_at_startup: autoStart });
       // Set i18n language from settings
       if (s.language) {
-        setLanguage(s.language as any);
+        setLanguage(s.language as Language);
       }
-    } catch (e) {
+    } catch {
       setSettings({
         shortcut: "Alt+Space",
         toggle_shortcut: "Alt+F",
         settings_shortcut: "Ctrl+.",
+        new_chat_shortcut: "Alt+N",
+        ask_clipboard_shortcut: "Alt+Q",
+        screenshot_shortcut: "Alt+S",
+        always_on_top_shortcut: "Alt+T",
         always_on_top: false,
+        app_always_on_top: false,
         close_to_tray: true,
         start_at_startup: false,
         language: "tr",
-        new_chat_shortcut: "Ctrl+N"
+        zoom_level: 1.0,
+        mini_position: "bottom-right",
+        esc_to_hide_mini: true,
+        auto_focus_input: true,
+        clipboard_prompt_prefix: "",
+        active_profile: "default",
+        profiles: ["default"],
+        app_bounds: null,
+        mini_bounds: null,
       });
     } finally {
       setLoading(false);
@@ -128,12 +213,22 @@ export function Settings({ onClose }: SettingsProps) {
   const handleSave = async () => {
     if (!settings) return;
     try {
-      await invoke("update_settings", { newSettings: settings });
-      if (settings.start_at_startup) await enable();
-      else await disable();
+      const patch: Partial<EditableSettings> = {};
+      for (const key of dirtyKeys) {
+        (patch as Record<keyof EditableSettings, EditableSettings[keyof EditableSettings]>)[key] =
+          settings[key];
+      }
+      const updated = await invoke<UserSettings>("update_settings", { patch });
+      setSettings(updated);
+      setDirtyKeys(new Set());
+
+      if (dirtyKeys.has("start_at_startup")) {
+        if (settings.start_at_startup) await enable();
+        else await disable();
+      }
 
       if (settings.language) {
-        setLanguage(settings.language as any);
+        setLanguage(settings.language as Language);
       }
 
       closeWindow();
@@ -142,14 +237,93 @@ export function Settings({ onClose }: SettingsProps) {
     }
   };
 
-  const resetShortcut = (type: "main" | "toggle" | "settings" | "new_chat") => {
+  const resetShortcut = (type: Exclude<RecordingType, null>) => {
     if (!settings) return;
-    const defaults = { main: "Alt+Space", toggle: "Alt+F", settings: "Ctrl+.", new_chat: "Ctrl+N" };
-    setSettings({
-      ...settings,
-      [type === "main" ? "shortcut" : type === "toggle" ? "toggle_shortcut" : type === "settings" ? "settings_shortcut" : "new_chat_shortcut"]: defaults[type]
-    });
+    const field = SHORTCUT_KEYS[type];
+    updateDraft(field, SHORTCUT_DEFAULTS[type]);
     setRecordingType(null);
+  };
+
+  const handleSwitchProfile = async (profile: string) => {
+    try {
+      const updated = await invoke<UserSettings>("switch_profile", { profile });
+      setSettings((prev) =>
+        prev
+          ? {
+              ...prev,
+              active_profile: updated.active_profile,
+              profiles: updated.profiles,
+            }
+          : updated
+      );
+    } catch (e) {
+      alert(t("error") + ": " + e);
+    }
+  };
+
+  const handleDeleteProfile = async (profile: string) => {
+    if (profile === "default") return;
+    try {
+      const updated = await invoke<UserSettings>("delete_profile", { profile });
+      setSettings((prev) =>
+        prev
+          ? {
+              ...prev,
+              active_profile: updated.active_profile,
+              profiles: updated.profiles,
+            }
+          : updated
+      );
+    } catch (e) {
+      alert(t("error") + ": " + e);
+    }
+  };
+
+  const handleCreateProfile = async () => {
+    const trimmed = newProfileName.trim();
+    if (!trimmed) return;
+    try {
+      const updated = await invoke<UserSettings>("create_profile", { profile: trimmed });
+      setSettings((prev) =>
+        prev
+          ? {
+              ...prev,
+              active_profile: updated.active_profile,
+              profiles: updated.profiles,
+            }
+          : updated
+      );
+      setNewProfileName("");
+    } catch (e) {
+      alert(t("error") + ": " + e);
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setUpdateChecking(true);
+    setUpdateResult(null);
+    try {
+      const res = await invoke<UpdateCheckResult>("check_for_updates");
+      setUpdateResult(res);
+    } catch (e) {
+      setUpdateResult({ status: "error", message: String(e) });
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    setUpdateInstalling(true);
+    try {
+      const installed = await invoke<boolean>("install_update");
+      if (!installed) {
+        setUpdateResult({ status: "up_to_date", message: t("upToDate") });
+      }
+    } catch (e) {
+      setUpdateResult({ status: "error", message: String(e) });
+    } finally {
+      setUpdateInstalling(false);
+    }
   };
 
   if (loading || !settings) return <div className="native-container"></div>;
@@ -290,6 +464,54 @@ export function Settings({ onClose }: SettingsProps) {
                   <button className="reset-small" onClick={() => resetShortcut("new_chat")}>{t("resetDefault")}</button>
                 </div>
               </div>
+
+              <div className="list-item">
+                <div className="item-info">
+                  <label>{t("askClipboard")}</label>
+                  <span>{t("askClipboardDesc")}</span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+                  <div
+                    className={`shortcut-btn ${recordingType === "ask_clipboard" ? "recording" : ""}`}
+                    onClick={() => setRecordingType("ask_clipboard")}
+                  >
+                    {recordingType === "ask_clipboard" ? t("pressToRecord") : settings.ask_clipboard_shortcut}
+                  </div>
+                  <button className="reset-small" onClick={() => resetShortcut("ask_clipboard")}>{t("resetDefault")}</button>
+                </div>
+              </div>
+
+              <div className="list-item">
+                <div className="item-info">
+                  <label>{t("screenshotGemini")}</label>
+                  <span>{t("screenshotGeminiDesc")}</span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+                  <div
+                    className={`shortcut-btn ${recordingType === "screenshot" ? "recording" : ""}`}
+                    onClick={() => setRecordingType("screenshot")}
+                  >
+                    {recordingType === "screenshot" ? t("pressToRecord") : settings.screenshot_shortcut}
+                  </div>
+                  <button className="reset-small" onClick={() => resetShortcut("screenshot")}>{t("resetDefault")}</button>
+                </div>
+              </div>
+
+              <div className="list-item">
+                <div className="item-info">
+                  <label>{t("alwaysOnTopShortcut")}</label>
+                  <span>{t("alwaysOnTopShortcutDesc")}</span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+                  <div
+                    className={`shortcut-btn ${recordingType === "always_on_top" ? "recording" : ""}`}
+                    onClick={() => setRecordingType("always_on_top")}
+                  >
+                    {recordingType === "always_on_top" ? t("pressToRecord") : settings.always_on_top_shortcut}
+                  </div>
+                  <button className="reset-small" onClick={() => resetShortcut("always_on_top")}>{t("resetDefault")}</button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -304,7 +526,7 @@ export function Settings({ onClose }: SettingsProps) {
                   <input
                     type="checkbox"
                     checked={settings.close_to_tray}
-                    onChange={e => setSettings({ ...settings, close_to_tray: e.target.checked })}
+                    onChange={e => updateDraft("close_to_tray", e.target.checked)}
                   />
                   <span className="sys-slider"></span>
                 </label>
@@ -319,7 +541,7 @@ export function Settings({ onClose }: SettingsProps) {
                   <input
                     type="checkbox"
                     checked={settings.start_at_startup}
-                    onChange={e => setSettings({ ...settings, start_at_startup: e.target.checked })}
+                    onChange={e => updateDraft("start_at_startup", e.target.checked)}
                   />
                   <span className="sys-slider"></span>
                 </label>
@@ -334,10 +556,181 @@ export function Settings({ onClose }: SettingsProps) {
                   <input
                     type="checkbox"
                     checked={settings.always_on_top}
-                    onChange={e => setSettings({ ...settings, always_on_top: e.target.checked })}
+                    onChange={e => updateDraft("always_on_top", e.target.checked)}
                   />
                   <span className="sys-slider"></span>
                 </label>
+              </div>
+
+              <div className="list-item">
+                <div className="item-info">
+                  <label>{t("appAlwaysOnTop")}</label>
+                  <span>{t("appAlwaysOnTopDesc")}</span>
+                </div>
+                <label className="sys-switch">
+                  <input
+                    type="checkbox"
+                    checked={settings.app_always_on_top}
+                    onChange={e => updateDraft("app_always_on_top", e.target.checked)}
+                  />
+                  <span className="sys-slider"></span>
+                </label>
+              </div>
+
+              <div className="list-item">
+                <div className="item-info">
+                  <label>{t("escToHideMini")}</label>
+                  <span>{t("escToHideMiniDesc")}</span>
+                </div>
+                <label className="sys-switch">
+                  <input
+                    type="checkbox"
+                    checked={settings.esc_to_hide_mini}
+                    onChange={e => updateDraft("esc_to_hide_mini", e.target.checked)}
+                  />
+                  <span className="sys-slider"></span>
+                </label>
+              </div>
+
+              <div className="list-item">
+                <div className="item-info">
+                  <label>{t("autoFocusInput")}</label>
+                  <span>{t("autoFocusInputDesc")}</span>
+                </div>
+                <label className="sys-switch">
+                  <input
+                    type="checkbox"
+                    checked={settings.auto_focus_input}
+                    onChange={e => updateDraft("auto_focus_input", e.target.checked)}
+                  />
+                  <span className="sys-slider"></span>
+                </label>
+              </div>
+
+              <div className="list-item">
+                <div className="item-info">
+                  <label>{t("miniPosition")}</label>
+                  <span>{t("miniPositionDesc")}</span>
+                </div>
+                <select
+                  className="sys-select"
+                  value={settings.mini_position}
+                  onChange={e => updateDraft("mini_position", e.target.value)}
+                >
+                  <option value="bottom-right">{t("posBottomRight")}</option>
+                  <option value="bottom-left">{t("posBottomLeft")}</option>
+                  <option value="top-right">{t("posTopRight")}</option>
+                  <option value="top-left">{t("posTopLeft")}</option>
+                  <option value="center">{t("posCenter")}</option>
+                  <option value="remember">{t("posRemember")}</option>
+                </select>
+              </div>
+
+              <div className="list-item">
+                <div className="item-info">
+                  <label>{t("zoomLevel")}</label>
+                  <span>{t("zoomLevelDesc")}</span>
+                </div>
+                <div className="zoom-control">
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={2.0}
+                    step={0.05}
+                    value={settings.zoom_level}
+                    onChange={e => updateDraft("zoom_level", parseFloat(e.target.value))}
+                    className="sys-range"
+                  />
+                  <span className="zoom-value">{Math.round(settings.zoom_level * 100)}%</span>
+                  <button
+                    className="reset-small"
+                    style={{ marginTop: 0 }}
+                    onClick={() => updateDraft("zoom_level", 1.0)}
+                  >
+                    {t("resetZoom")}
+                  </button>
+                </div>
+              </div>
+
+              <div className="list-item list-item-col">
+                <div className="item-info">
+                  <label>{t("clipboardPrefix")}</label>
+                  <span>{t("clipboardPrefixDesc")}</span>
+                </div>
+                <div className="prefix-controls">
+                  <div className="prefix-presets">
+                    {[
+                      { label: t("prefixNone"), value: "" },
+                      { label: t("prefixSummarize"), value: "Summarize:\n\n" },
+                      { label: t("prefixTranslateTr"), value: "Translate to Turkish:\n\n" },
+                      { label: t("prefixExplain"), value: "Explain:\n\n" },
+                    ].map(preset => (
+                      <button
+                        key={preset.label}
+                        className={`preset-btn ${settings.clipboard_prompt_prefix === preset.value ? "active" : ""}`}
+                        onClick={() => updateDraft("clipboard_prompt_prefix", preset.value)}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    className="sys-input"
+                    placeholder={t("prefixCustomPlaceholder")}
+                    value={settings.clipboard_prompt_prefix}
+                    onChange={e => updateDraft("clipboard_prompt_prefix", e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="list-item list-item-col">
+                <div className="item-info">
+                  <label>{t("profilesTitle")}</label>
+                  <span>{t("profilesDesc")}</span>
+                </div>
+                <div className="profiles-container">
+                  <div className="profiles-list">
+                    {settings.profiles.map(profile => {
+                      const isActive = settings.active_profile === profile;
+                      return (
+                        <div key={profile} className={`profile-chip ${isActive ? "active" : ""}`}>
+                          <button
+                            className="profile-switch-btn"
+                            onClick={() => handleSwitchProfile(profile)}
+                          >
+                            <span>{profile}</span>
+                            {isActive && <span className="profile-badge">{t("activeProfile")}</span>}
+                          </button>
+                          {profile !== "default" && (
+                            <button
+                              className="profile-delete-btn"
+                              onClick={() => handleDeleteProfile(profile)}
+                              title={t("deleteProfile")}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="profile-create-row">
+                    <input
+                      type="text"
+                      className="sys-input"
+                      placeholder={t("newProfilePlaceholder")}
+                      value={newProfileName}
+                      onChange={e => setNewProfileName(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === "Enter") handleCreateProfile();
+                      }}
+                    />
+                    <button className="sys-btn sys-btn-secondary" onClick={handleCreateProfile}>
+                      {t("addProfile")}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -374,7 +767,7 @@ export function Settings({ onClose }: SettingsProps) {
                       key={lang}
                       className={`lang-card ${settings.language === lang ? "active" : ""}`}
                       onClick={() => {
-                        setSettings({ ...settings, language: lang });
+                        updateDraft("language", lang);
                         setLanguage(lang);
                       }}
                     >
@@ -404,6 +797,40 @@ export function Settings({ onClose }: SettingsProps) {
 
               <div className="about-info-centered">
                 <p className="about-text">{t("appDescription")}</p>
+
+                <div className="about-updater">
+                  <button
+                    className="sys-btn sys-btn-secondary"
+                    onClick={handleCheckUpdates}
+                    disabled={updateChecking || updateInstalling}
+                  >
+                    {updateChecking ? t("checkingUpdates") : t("checkUpdates")}
+                  </button>
+
+                  {updateResult && (
+                    <div className={`update-feedback update-${updateResult.status}`}>
+                      {updateResult.status === "available" && (
+                        <div className="update-available-row">
+                          <span>
+                            {t("updateAvailable")}: {updateResult.version}
+                          </span>
+                          <button
+                            className="sys-btn sys-btn-primary"
+                            onClick={handleInstallUpdate}
+                            disabled={updateInstalling}
+                          >
+                            {updateInstalling ? t("installingUpdate") : t("installUpdate")}
+                          </button>
+                        </div>
+                      )}
+                      {updateResult.status === "up_to_date" && <span>{t("upToDate")}</span>}
+                      {updateResult.status === "unconfigured" && <span>{t("updateUnconfigured")}</span>}
+                      {updateResult.status === "error" && (
+                        <span>{t("updateError")}: {updateResult.message}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 <div className="about-divider"></div>
 
