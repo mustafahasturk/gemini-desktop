@@ -10,14 +10,22 @@ const appWindow = getCurrentWindow();
 
 function OfflineFallback() {
   const { t } = useI18n();
+  const [retrying, setRetrying] = useState(false);
 
-  const handleRetry = () => {
-    window.location.href = "https://gemini.google.com";
+  const handleRetry = async () => {
+    setRetrying(true);
+    try {
+      await invoke<boolean>("retry_gemini_connection");
+    } catch {
+      window.location.replace("https://gemini.google.com");
+    } finally {
+      setRetrying(false);
+    }
   };
 
   useEffect(() => {
     const onOnline = () => {
-      window.location.href = "https://gemini.google.com";
+      void handleRetry();
     };
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
@@ -29,7 +37,11 @@ function OfflineFallback() {
         <div className="offline-status-dot" />
         <h2>{t("offlineTitle")}</h2>
         <p>{t("offlineDesc")}</p>
-        <button className="sys-btn sys-btn-primary" onClick={handleRetry}>
+        <button
+          className="sys-btn sys-btn-primary"
+          onClick={handleRetry}
+          disabled={retrying}
+        >
           {t("retryConnection")}
         </button>
       </div>

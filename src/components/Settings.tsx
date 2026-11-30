@@ -36,6 +36,11 @@ interface UserSettings {
   mini_bounds?: WindowBounds | null;
 }
 
+type EditableSettings = Omit<
+  UserSettings,
+  "active_profile" | "profiles" | "app_bounds" | "mini_bounds"
+>;
+
 interface UpdateCheckResult {
   status: "available" | "up_to_date" | "unconfigured" | "error";
   version?: string | null;
@@ -67,7 +72,7 @@ const SHORTCUT_DEFAULTS: Record<Exclude<RecordingType, null>, string> = {
   always_on_top: "Alt+T",
 };
 
-const SHORTCUT_KEYS: Record<Exclude<RecordingType, null>, keyof UserSettings> = {
+const SHORTCUT_KEYS: Record<Exclude<RecordingType, null>, keyof EditableSettings> = {
   main: "shortcut",
   toggle: "toggle_shortcut",
   settings: "settings_shortcut",
@@ -80,6 +85,7 @@ const SHORTCUT_KEYS: Record<Exclude<RecordingType, null>, keyof UserSettings> = 
 export function Settings({ onClose }: SettingsProps) {
   const { t, setLanguage } = useI18n();
   const [settings, setSettings] = useState<UserSettings | null>(null);
+  const [dirtyKeys, setDirtyKeys] = useState<Set<keyof EditableSettings>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [activeSection, setActiveSection] = useState<Section>("shortcuts");
   const [recordingType, setRecordingType] = useState<RecordingType>(null);
@@ -92,6 +98,18 @@ export function Settings({ onClose }: SettingsProps) {
   useEffect(() => {
     import("@tauri-apps/api/app").then(app => app.getVersion()).then(setAppVersion).catch(() => { });
   }, []);
+
+  const updateDraft = <K extends keyof EditableSettings>(
+    key: K,
+    value: EditableSettings[K]
+  ) => {
+    setSettings((prev) => (prev ? { ...prev, [key]: value } : prev));
+    setDirtyKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
 
   const closeWindow = async () => {
     try {
@@ -135,10 +153,8 @@ export function Settings({ onClose }: SettingsProps) {
         keys.push(key);
 
         const newShortcut = keys.join("+");
-        if (settings) {
-          const field = SHORTCUT_KEYS[recordingType];
-          setSettings({ ...settings, [field]: newShortcut });
-        }
+        const field = SHORTCUT_KEYS[recordingType];
+        updateDraft(field, newShortcut);
         setRecordingType(null);
       }
     };
@@ -197,9 +213,19 @@ export function Settings({ onClose }: SettingsProps) {
   const handleSave = async () => {
     if (!settings) return;
     try {
-      await invoke("update_settings", { newSettings: settings });
-      if (settings.start_at_startup) await enable();
-      else await disable();
+      const patch: Partial<EditableSettings> = {};
+      for (const key of dirtyKeys) {
+        (patch as Record<keyof EditableSettings, EditableSettings[keyof EditableSettings]>)[key] =
+          settings[key];
+      }
+      const updated = await invoke<UserSettings>("update_settings", { patch });
+      setSettings(updated);
+      setDirtyKeys(new Set());
+
+      if (dirtyKeys.has("start_at_startup")) {
+        if (settings.start_at_startup) await enable();
+        else await disable();
+      }
 
       if (settings.language) {
         setLanguage(settings.language as Language);
@@ -214,17 +240,22 @@ export function Settings({ onClose }: SettingsProps) {
   const resetShortcut = (type: Exclude<RecordingType, null>) => {
     if (!settings) return;
     const field = SHORTCUT_KEYS[type];
-    setSettings({
-      ...settings,
-      [field]: SHORTCUT_DEFAULTS[type],
-    });
+    updateDraft(field, SHORTCUT_DEFAULTS[type]);
     setRecordingType(null);
   };
 
   const handleSwitchProfile = async (profile: string) => {
     try {
       const updated = await invoke<UserSettings>("switch_profile", { profile });
-      setSettings(updated);
+      setSettings((prev) =>
+        prev
+          ? {
+              ...prev,
+              active_profile: updated.active_profile,
+              profiles: updated.profiles,
+            }
+          : updated
+      );
     } catch (e) {
       alert(t("error") + ": " + e);
     }
@@ -234,7 +265,15 @@ export function Settings({ onClose }: SettingsProps) {
     if (profile === "default") return;
     try {
       const updated = await invoke<UserSettings>("delete_profile", { profile });
-      setSettings(updated);
+      setSettings((prev) =>
+        prev
+          ? {
+              ...prev,
+              active_profile: updated.active_profile,
+              profiles: updated.profiles,
+            }
+          : updated
+      );
     } catch (e) {
       alert(t("error") + ": " + e);
     }
@@ -245,7 +284,15 @@ export function Settings({ onClose }: SettingsProps) {
     if (!trimmed) return;
     try {
       const updated = await invoke<UserSettings>("create_profile", { profile: trimmed });
-      setSettings(updated);
+      setSettings((prev) =>
+        prev
+          ? {
+              ...prev,
+              active_profile: updated.active_profile,
+              profiles: updated.profiles,
+            }
+          : updated
+      );
       setNewProfileName("");
     } catch (e) {
       alert(t("error") + ": " + e);
@@ -268,9 +315,13 @@ export function Settings({ onClose }: SettingsProps) {
   const handleInstallUpdate = async () => {
     setUpdateInstalling(true);
     try {
-      await invoke("install_update");
+      const installed = await invoke<boolean>("install_update");
+      if (!installed) {
+        setUpdateResult({ status: "up_to_date", message: t("upToDate") });
+      }
     } catch (e) {
       setUpdateResult({ status: "error", message: String(e) });
+    } finally {
       setUpdateInstalling(false);
     }
   };
@@ -475,7 +526,7 @@ export function Settings({ onClose }: SettingsProps) {
                   <input
                     type="checkbox"
                     checked={settings.close_to_tray}
-                    onChange={e => setSettings({ ...settings, close_to_tray: e.target.checked })}
+                    onChange={e => updateDraft("close_to_tray", e.target.checked)}
                   />
                   <span className="sys-slider"></span>
                 </label>
@@ -490,7 +541,7 @@ export function Settings({ onClose }: SettingsProps) {
                   <input
                     type="checkbox"
                     checked={settings.start_at_startup}
-                    onChange={e => setSettings({ ...settings, start_at_startup: e.target.checked })}
+                    onChange={e => updateDraft("start_at_startup", e.target.checked)}
                   />
                   <span className="sys-slider"></span>
                 </label>
@@ -505,7 +556,7 @@ export function Settings({ onClose }: SettingsProps) {
                   <input
                     type="checkbox"
                     checked={settings.always_on_top}
-                    onChange={e => setSettings({ ...settings, always_on_top: e.target.checked })}
+                    onChange={e => updateDraft("always_on_top", e.target.checked)}
                   />
                   <span className="sys-slider"></span>
                 </label>
@@ -520,7 +571,7 @@ export function Settings({ onClose }: SettingsProps) {
                   <input
                     type="checkbox"
                     checked={settings.app_always_on_top}
-                    onChange={e => setSettings({ ...settings, app_always_on_top: e.target.checked })}
+                    onChange={e => updateDraft("app_always_on_top", e.target.checked)}
                   />
                   <span className="sys-slider"></span>
                 </label>
@@ -535,7 +586,7 @@ export function Settings({ onClose }: SettingsProps) {
                   <input
                     type="checkbox"
                     checked={settings.esc_to_hide_mini}
-                    onChange={e => setSettings({ ...settings, esc_to_hide_mini: e.target.checked })}
+                    onChange={e => updateDraft("esc_to_hide_mini", e.target.checked)}
                   />
                   <span className="sys-slider"></span>
                 </label>
@@ -550,7 +601,7 @@ export function Settings({ onClose }: SettingsProps) {
                   <input
                     type="checkbox"
                     checked={settings.auto_focus_input}
-                    onChange={e => setSettings({ ...settings, auto_focus_input: e.target.checked })}
+                    onChange={e => updateDraft("auto_focus_input", e.target.checked)}
                   />
                   <span className="sys-slider"></span>
                 </label>
@@ -564,7 +615,7 @@ export function Settings({ onClose }: SettingsProps) {
                 <select
                   className="sys-select"
                   value={settings.mini_position}
-                  onChange={e => setSettings({ ...settings, mini_position: e.target.value })}
+                  onChange={e => updateDraft("mini_position", e.target.value)}
                 >
                   <option value="bottom-right">{t("posBottomRight")}</option>
                   <option value="bottom-left">{t("posBottomLeft")}</option>
@@ -587,14 +638,14 @@ export function Settings({ onClose }: SettingsProps) {
                     max={2.0}
                     step={0.05}
                     value={settings.zoom_level}
-                    onChange={e => setSettings({ ...settings, zoom_level: parseFloat(e.target.value) })}
+                    onChange={e => updateDraft("zoom_level", parseFloat(e.target.value))}
                     className="sys-range"
                   />
                   <span className="zoom-value">{Math.round(settings.zoom_level * 100)}%</span>
                   <button
                     className="reset-small"
                     style={{ marginTop: 0 }}
-                    onClick={() => setSettings({ ...settings, zoom_level: 1.0 })}
+                    onClick={() => updateDraft("zoom_level", 1.0)}
                   >
                     {t("resetZoom")}
                   </button>
@@ -617,7 +668,7 @@ export function Settings({ onClose }: SettingsProps) {
                       <button
                         key={preset.label}
                         className={`preset-btn ${settings.clipboard_prompt_prefix === preset.value ? "active" : ""}`}
-                        onClick={() => setSettings({ ...settings, clipboard_prompt_prefix: preset.value })}
+                        onClick={() => updateDraft("clipboard_prompt_prefix", preset.value)}
                       >
                         {preset.label}
                       </button>
@@ -628,7 +679,7 @@ export function Settings({ onClose }: SettingsProps) {
                     className="sys-input"
                     placeholder={t("prefixCustomPlaceholder")}
                     value={settings.clipboard_prompt_prefix}
-                    onChange={e => setSettings({ ...settings, clipboard_prompt_prefix: e.target.value })}
+                    onChange={e => updateDraft("clipboard_prompt_prefix", e.target.value)}
                   />
                 </div>
               </div>
@@ -716,7 +767,7 @@ export function Settings({ onClose }: SettingsProps) {
                       key={lang}
                       className={`lang-card ${settings.language === lang ? "active" : ""}`}
                       onClick={() => {
-                        setSettings({ ...settings, language: lang });
+                        updateDraft("language", lang);
                         setLanguage(lang);
                       }}
                     >

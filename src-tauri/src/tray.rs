@@ -151,13 +151,18 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
             match id {
                 "show_app" => {
-                    let state = app.state::<AppState>();
-                    let mut mode = state.window_mode.lock().unwrap();
-                    let settings = state.settings.lock().unwrap();
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = WindowManager::apply_app_mode(&w, &settings);
-                        *mode = WindowMode::App;
-                    }
+                    let snapshot = {
+                        let state = app.state::<AppState>();
+                        let mut mode = state.window_mode.lock().unwrap();
+                        let mut settings = state.settings.lock().unwrap();
+                        if let Some(w) = app.get_webview_window("main") {
+                            WindowManager::save_current_bounds(&w, *mode, &mut settings);
+                            let _ = WindowManager::apply_app_mode(&w, &settings);
+                            *mode = WindowMode::App;
+                        }
+                        settings.clone()
+                    };
+                    let _ = crate::commands::persist_settings(app, &snapshot);
                 }
                 "new_chat" => {
                     crate::desktop_actions::trigger_new_chat(app);
@@ -186,6 +191,9 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     });
                 }
                 "quit" => {
+                    if let Some(w) = app.get_webview_window("main") {
+                        WindowManager::save_and_persist_bounds(app, &w);
+                    }
                     app.exit(0);
                 }
                 _ => (),
@@ -207,16 +215,14 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                         *last_trigger = Some(Instant::now());
                     }
 
-                    let mut mode = app_state.window_mode.lock().unwrap();
-                    let mut settings = app_state.settings.lock().unwrap();
-
                     if let Some(w) = app.get_webview_window("main") {
                         let is_visible = w.is_visible().unwrap_or(false);
 
                         if is_visible {
-                            WindowManager::save_current_bounds(&w, *mode, &mut settings);
-                            let _ = WindowManager::hide_to_tray(&w);
+                            let _ = WindowManager::save_bounds_and_hide(app, &w);
                         } else {
+                            let mut mode = app_state.window_mode.lock().unwrap();
+                            let settings = app_state.settings.lock().unwrap();
                             let _ = WindowManager::apply_mini_mode(&w, &settings);
                             *mode = WindowMode::Mini;
                         }

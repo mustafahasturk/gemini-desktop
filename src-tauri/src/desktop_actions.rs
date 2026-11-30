@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager};
 use crate::app_state::{AppState, WindowMode};
 use crate::window_manager::WindowManager;
@@ -35,15 +36,26 @@ pub fn read_clipboard_text() -> Result<String, String> {
     }
     #[cfg(target_os = "linux")]
     {
-        let output = std::process::Command::new("wl-paste")
+        if let Ok(out) = std::process::Command::new("wl-paste")
+            .args(["--no-newline"])
             .output()
-            .or_else(|_| {
-                std::process::Command::new("xclip")
-                    .args(["-o", "-selection", "clipboard"])
-                    .output()
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        {
+            if out.status.success() {
+                return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+            }
+        }
+        let xclip = std::process::Command::new("xclip")
+            .args(["-o", "-selection", "clipboard"])
+            .output()
+            .map_err(|e| format!("Failed to read clipboard via wl-paste or xclip: {}", e))?;
+        if xclip.status.success() {
+            Ok(String::from_utf8_lossy(&xclip.stdout).to_string())
+        } else {
+            Err(format!(
+                "Clipboard command failed: {}",
+                String::from_utf8_lossy(&xclip.stderr)
+            ))
+        }
     }
 }
 
@@ -158,30 +170,51 @@ if ($script:rect -ne $null) {
     }
     #[cfg(target_os = "macos")]
     {
-        let tmp = std::env::temp_dir().join("gemini_desktop_shot.png");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!(
+            "gemini_desktop_shot_{}_{}.png",
+            std::process::id(),
+            nanos
+        ));
         let _ = std::fs::remove_file(&tmp);
+        let tmp_str = tmp.to_string_lossy().to_string();
         let status = std::process::Command::new("screencapture")
-            .args(["-i", tmp.to_str().unwrap_or("/tmp/gemini_desktop_shot.png")])
+            .args(["-i", &tmp_str])
             .status()
-            .map_err(|e| e.to_string())?;
-        if status.success() && tmp.exists() {
-            let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
-            let _ = std::fs::remove_file(&tmp);
-            Ok(Some(encode_base64(&bytes)))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                e.to_string()
+            })?;
+        let res = if status.success() && tmp.exists() {
+            let bytes = std::fs::read(&tmp).map_err(|e| e.to_string());
+            bytes.map(|b| Some(encode_base64(&b)))
         } else {
             Ok(None)
-        }
+        };
+        let _ = std::fs::remove_file(&tmp);
+        res
     }
     #[cfg(target_os = "linux")]
     {
-        let tmp = std::env::temp_dir().join("gemini_desktop_shot.png");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!(
+            "gemini_desktop_shot_{}_{}.png",
+            std::process::id(),
+            nanos
+        ));
         let _ = std::fs::remove_file(&tmp);
-        let tmp_str = tmp.to_str().unwrap_or("/tmp/gemini_desktop_shot.png");
+        let tmp_str = tmp.to_string_lossy().to_string();
         let ok = if let Ok(slurp) = std::process::Command::new("slurp").output() {
             if slurp.status.success() {
                 let geom = String::from_utf8_lossy(&slurp.stdout).trim().to_string();
                 std::process::Command::new("grim")
-                    .args(["-g", &geom, tmp_str])
+                    .args(["-g", &geom, &tmp_str])
                     .status()
                     .map(|s| s.success())
                     .unwrap_or(false)
@@ -190,18 +223,19 @@ if ($script:rect -ne $null) {
             }
         } else {
             std::process::Command::new("gnome-screenshot")
-                .args(["-a", "-f", tmp_str])
+                .args(["-a", "-f", &tmp_str])
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false)
         };
-        if ok && tmp.exists() {
-            let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
-            let _ = std::fs::remove_file(&tmp);
-            Ok(Some(encode_base64(&bytes)))
+        let res = if ok && tmp.exists() {
+            let bytes = std::fs::read(&tmp).map_err(|e| e.to_string());
+            bytes.map(|b| Some(encode_base64(&b)))
         } else {
             Ok(None)
-        }
+        };
+        let _ = std::fs::remove_file(&tmp);
+        res
     }
 }
 
@@ -220,7 +254,7 @@ pub fn ask_clipboard(app: &AppHandle) {
     };
 
     let state = app.state::<AppState>();
-    let prefix = {
+    let (prefix, snapshot) = {
         let mut mode = state.window_mode.lock().unwrap();
         let mut settings = state.settings.lock().unwrap();
         if let Some(w) = app.get_webview_window("main") {
@@ -228,8 +262,9 @@ pub fn ask_clipboard(app: &AppHandle) {
             let _ = WindowManager::apply_mini_mode(&w, &settings);
             *mode = WindowMode::Mini;
         }
-        settings.clipboard_prompt_prefix.clone()
+        (settings.clipboard_prompt_prefix.clone(), settings.clone())
     };
+    let _ = crate::commands::persist_settings(app, &snapshot);
 
     let full_text = if prefix.trim().is_empty() {
         text
@@ -252,11 +287,32 @@ pub fn ask_clipboard(app: &AppHandle) {
     });
 }
 
+struct ScreenshotInProgressGuard<'a>(&'a AppState);
+
+impl<'a> Drop for ScreenshotInProgressGuard<'a> {
+    fn drop(&mut self) {
+        self.0.screenshot_in_progress.store(false, Ordering::SeqCst);
+    }
+}
+
 pub fn screenshot_to_gemini(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state
+        .screenshot_in_progress
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
     let app_handle = app.clone();
     std::thread::spawn(move || {
+        let state_ref = app_handle.state::<AppState>();
+        let _guard = ScreenshotInProgressGuard(&state_ref);
+
         if let Some(w) = app_handle.get_webview_window("main") {
             if w.is_visible().unwrap_or(false) {
+                WindowManager::save_and_persist_bounds(&app_handle, &w);
                 let _ = w.hide();
             }
         }
@@ -265,9 +321,8 @@ pub fn screenshot_to_gemini(app: &AppHandle) {
         let shot = capture_screenshot_base64().ok().flatten();
 
         {
-            let state = app_handle.state::<AppState>();
-            let mut mode = state.window_mode.lock().unwrap();
-            let settings = state.settings.lock().unwrap();
+            let mut mode = state_ref.window_mode.lock().unwrap();
+            let settings = state_ref.settings.lock().unwrap();
             if let Some(w) = app_handle.get_webview_window("main") {
                 let _ = WindowManager::apply_mini_mode(&w, &settings);
                 *mode = WindowMode::Mini;

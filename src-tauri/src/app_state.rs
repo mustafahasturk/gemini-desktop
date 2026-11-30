@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{atomic::AtomicBool, Mutex};
 use std::time::Instant;
 use serde::{Serialize, Deserialize};
 
@@ -129,11 +129,34 @@ impl Default for UserSettings {
     }
 }
 
+#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+pub struct UserSettingsPatch {
+    pub shortcut: Option<String>,
+    pub toggle_shortcut: Option<String>,
+    pub settings_shortcut: Option<String>,
+    pub new_chat_shortcut: Option<String>,
+    pub ask_clipboard_shortcut: Option<String>,
+    pub screenshot_shortcut: Option<String>,
+    pub always_on_top_shortcut: Option<String>,
+    pub always_on_top: Option<bool>,
+    pub app_always_on_top: Option<bool>,
+    pub close_to_tray: Option<bool>,
+    pub start_at_startup: Option<bool>,
+    pub language: Option<String>,
+    pub zoom_level: Option<f64>,
+    pub mini_position: Option<String>,
+    pub esc_to_hide_mini: Option<bool>,
+    pub auto_focus_input: Option<bool>,
+    pub clipboard_prompt_prefix: Option<String>,
+}
+
 pub struct AppState {
     pub window_mode: Mutex<WindowMode>,
     pub last_shortcut_trigger: Mutex<Option<Instant>>,
     pub last_tray_trigger: Mutex<Option<Instant>>,
     pub settings: Mutex<UserSettings>,
+    pub replacing_main_window: AtomicBool,
+    pub screenshot_in_progress: AtomicBool,
 }
 
 impl Default for AppState {
@@ -143,6 +166,8 @@ impl Default for AppState {
             last_shortcut_trigger: Mutex::new(None),
             last_tray_trigger: Mutex::new(None),
             settings: Mutex::new(UserSettings::default()),
+            replacing_main_window: AtomicBool::new(false),
+            screenshot_in_progress: AtomicBool::new(false),
         }
     }
 }

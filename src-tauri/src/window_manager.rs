@@ -1,5 +1,5 @@
-use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, Position, Size, WebviewWindow};
-use crate::app_state::{UserSettings, WindowBounds, WindowMode};
+use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewWindow};
+use crate::app_state::{AppState, UserSettings, WindowBounds, WindowMode};
 
 pub struct WindowManager;
 
@@ -26,6 +26,22 @@ impl WindowManager {
                 WindowMode::Mini => settings.mini_bounds = Some(bounds),
             }
         }
+    }
+
+    pub fn save_and_persist_bounds(app: &tauri::AppHandle, window: &WebviewWindow) {
+        let state = app.state::<AppState>();
+        let snapshot = {
+            let mode = state.window_mode.lock().unwrap();
+            let mut settings = state.settings.lock().unwrap();
+            Self::save_current_bounds(window, *mode, &mut settings);
+            settings.clone()
+        };
+        let _ = crate::commands::persist_settings(app, &snapshot);
+    }
+
+    pub fn save_bounds_and_hide(app: &tauri::AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+        Self::save_and_persist_bounds(app, window);
+        window.hide()
     }
 
     pub fn apply_zoom(window: &WebviewWindow, zoom: f64) -> tauri::Result<f64> {
@@ -124,11 +140,6 @@ impl WindowManager {
             };
             window.set_position(Position::Physical(PhysicalPosition::new(x, y)))?;
         }
-        Ok(())
-    }
-
-    pub fn hide_to_tray(window: &WebviewWindow) -> tauri::Result<()> {
-        window.hide()?;
         Ok(())
     }
 }

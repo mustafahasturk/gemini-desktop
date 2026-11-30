@@ -7,15 +7,83 @@ mod webview_scripts;
 mod window_manager;
 
 use app_state::{sanitize_profile_name, AppState, UserSettings, WindowMode};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_store::StoreExt;
 use window_manager::WindowManager;
 
-pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+pub fn bundled_app_url(app: &AppHandle) -> tauri::Url {
+    if cfg!(dev) {
+        if let Some(dev_url) = app.config().build.dev_url.clone() {
+            return dev_url;
+        }
+    }
+    #[cfg(any(target_os = "windows", target_os = "android"))]
+    {
+        "http://tauri.localhost/".parse().unwrap()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    {
+        "tauri://localhost/".parse().unwrap()
+    }
+}
+
+pub fn can_reach_gemini() -> bool {
+    for var in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                let candidate = if trimmed.contains("://") {
+                    trimmed.to_string()
+                } else {
+                    format!("http://{}", trimmed)
+                };
+                if let Ok(url) = tauri::Url::parse(&candidate) {
+                    if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) {
+                        let addr_str = format!("{}:{}", host, port);
+                        if let Ok(addrs) = addr_str.to_socket_addrs() {
+                            for addr in addrs.take(3) {
+                                if TcpStream::connect_timeout(&addr, Duration::from_millis(1500)).is_ok() {
+                                    return true;
+                                }
+                            }
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+    }
+
+    if let Ok(addrs) = "gemini.google.com:443".to_socket_addrs() {
+        for addr in addrs.take(3) {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(1500)).is_ok() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn create_main_window(app: &AppHandle, profile_override: Option<&str>) -> tauri::Result<WebviewWindow> {
     let (active_profile, settings_snapshot) = {
         let state = app.state::<AppState>();
         let settings = state.settings.lock().unwrap();
-        (sanitize_profile_name(&settings.active_profile), settings.clone())
+        let profile = profile_override
+            .map(sanitize_profile_name)
+            .unwrap_or_else(|| sanitize_profile_name(&settings.active_profile));
+        (profile, settings.clone())
     };
 
     let user_agent = if cfg!(target_os = "windows") {
@@ -26,11 +94,19 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
     };
 
+    let initial_url = if can_reach_gemini() {
+        WebviewUrl::External("https://gemini.google.com".parse().unwrap())
+    } else {
+        WebviewUrl::App("index.html".into())
+    };
+
     let handle_nav = app.clone();
+    let app_for_nav = app.clone();
+    let app_for_load = app.clone();
     let mut builder = WebviewWindowBuilder::new(
         app,
         "main",
-        WebviewUrl::External("https://gemini.google.com".parse().unwrap()),
+        initial_url,
     )
     .title("Gemini")
     .inner_size(1000.0, 650.0)
@@ -41,7 +117,20 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     .initialization_script(webview_scripts::INIT_SCRIPT)
     .on_navigation(move |url: &tauri::Url| {
         let scheme = url.scheme();
-        if scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript" {
+        if scheme == "chrome-error"
+            || scheme == "edge-error"
+            || scheme == "safari-resource"
+            || url.as_str().starts_with("about:neterror")
+        {
+            let app_c = app_for_nav.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(w) = app_c.get_webview_window("main") {
+                    let _ = w.navigate(bundled_app_url(&app_c));
+                }
+            });
+            return false;
+        }
+        if scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript" || scheme == "tauri" {
             return true;
         }
         let host = url.host_str().unwrap_or("");
@@ -56,6 +145,7 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             || host == "gds.google.com"
             || host == "passkeys.google.com"
             || host == "tauri.localhost"
+            || (cfg!(dev) && (host == "localhost" || host == "127.0.0.1"))
             || (host == "www.google.com"
                 && (path.starts_with("/recaptcha")
                     || path.starts_with("/sorry")
@@ -66,6 +156,19 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             use tauri_plugin_opener::OpenerExt;
             let _ = handle_nav.opener().open_url(url.as_str(), None::<&str>);
             false
+        }
+    })
+    .on_page_load(move |window, payload| {
+        if payload.event() == PageLoadEvent::Finished {
+            let url = payload.url();
+            let scheme = url.scheme();
+            if scheme == "chrome-error"
+                || scheme == "edge-error"
+                || url.host_str() == Some("chromewebdata")
+                || url.as_str().starts_with("about:neterror")
+            {
+                let _ = window.navigate(bundled_app_url(&app_for_load));
+            }
         }
     });
 
@@ -97,8 +200,11 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let handle = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
+            let state = handle.state::<AppState>();
+            if state.replacing_main_window.load(Ordering::SeqCst) {
+                return;
+            }
             let (close_to_tray, settings_to_save) = {
-                let state = handle.state::<AppState>();
                 let mode = *state.window_mode.lock().unwrap();
                 let mut settings = state.settings.lock().unwrap();
                 if let Some(w) = handle.get_webview_window("main") {
@@ -118,6 +224,60 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     });
 
     Ok(window)
+}
+
+struct ReplaceMainWindowGuard<'a>(&'a AppState);
+
+impl<'a> Drop for ReplaceMainWindowGuard<'a> {
+    fn drop(&mut self) {
+        self.0.replacing_main_window.store(false, Ordering::SeqCst);
+    }
+}
+
+pub async fn replace_main_window_for_profile(
+    app: &AppHandle,
+    target_profile: &str,
+    fallback_profile: &str,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    state.replacing_main_window.store(true, Ordering::SeqCst);
+    let _guard = ReplaceMainWindowGuard(&state);
+
+    if let Some(w) = app.get_webview_window("main") {
+        WindowManager::save_and_persist_bounds(app, &w);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        w.on_window_event(move |event| {
+            if let WindowEvent::Destroyed = event {
+                let _ = tx.send(());
+            }
+        });
+        w.destroy().map_err(|e| format!("Failed to destroy main window: {}", e))?;
+
+        let app_c = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+            for _ in 0..20 {
+                if app_c.get_webview_window("main").is_none() {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            if app_c.get_webview_window("main").is_some() {
+                Err("Main window did not close in time".to_string())
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    }
+
+    if let Err(e) = create_main_window(app, Some(target_profile)) {
+        let _ = create_main_window(app, Some(fallback_profile));
+        return Err(e.to_string());
+    }
+
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -170,6 +330,7 @@ pub fn run() {
             commands::hide_if_mini_esc,
             commands::toggle_always_on_top_command,
             commands::reload_main_window,
+            commands::retry_gemini_connection,
             commands::switch_profile,
             commands::create_profile,
             commands::delete_profile,
@@ -192,7 +353,7 @@ pub fn run() {
                 }
             }
 
-            create_main_window(&app_handle)?;
+            create_main_window(&app_handle, None)?;
             tray::setup_tray(&app_handle)?;
             shortcuts::setup_shortcuts(&app_handle)?;
 

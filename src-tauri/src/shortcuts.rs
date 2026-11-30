@@ -166,17 +166,20 @@ pub fn register_shortcut(app: &AppHandle, hotkey_str: &str) -> tauri::Result<()>
             if let Some(main) = app.get_webview_window("main") {
                 let is_visible = main.is_visible().unwrap_or(false);
                 let is_focused = main.is_focused().unwrap_or(false);
-                let mut mode = state.window_mode.lock().unwrap();
-                let mut settings = state.settings.lock().unwrap();
-                let is_mini = *mode == WindowMode::Mini;
+                let is_mini = *state.window_mode.lock().unwrap() == WindowMode::Mini;
 
                 if is_visible && (is_focused || is_mini) {
-                    WindowManager::save_current_bounds(&main, *mode, &mut settings);
-                    let _ = WindowManager::hide_to_tray(&main);
+                    let _ = WindowManager::save_bounds_and_hide(app, &main);
                 } else {
-                    WindowManager::save_current_bounds(&main, *mode, &mut settings);
-                    let _ = WindowManager::apply_mini_mode(&main, &settings);
-                    *mode = WindowMode::Mini;
+                    let snapshot = {
+                        let mut mode = state.window_mode.lock().unwrap();
+                        let mut settings = state.settings.lock().unwrap();
+                        WindowManager::save_current_bounds(&main, *mode, &mut settings);
+                        let _ = WindowManager::apply_mini_mode(&main, &settings);
+                        *mode = WindowMode::Mini;
+                        settings.clone()
+                    };
+                    let _ = crate::commands::persist_settings(app, &snapshot);
                 }
             }
         }
