@@ -13,7 +13,7 @@
     "windows": [],
     "withGlobalTauri": true,
     "security": {
-      "csp": "default-src 'self'; img-src 'self' https: data:; script-src 'self' 'unsafe-inline' https://*.google.com https://*.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https://*.google.com https://*.googleapis.com; frame-src https://gemini.google.com"
+      "csp": "default-src 'self'; img-src 'self' https: data:; script-src 'self' 'unsafe-inline' https://*.google.com https://*.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' https://*.google.com https://*.googleapis.com wss://*.google.com https://*.googleusercontent.com; frame-src https://gemini.google.com https://accounts.google.com https://ogs.google.com https://www.google.com"
     }
   },
   "bundle": {

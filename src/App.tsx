@@ -3,10 +3,39 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { enable, disable } from "@tauri-apps/plugin-autostart";
 import { Settings } from "./components/Settings";
-import { I18nProvider } from "./i18n/i18nContext";
+import { I18nProvider, useI18n } from "./i18n/i18nContext";
 import "./App.css";
 
 const appWindow = getCurrentWindow();
+
+function OfflineFallback() {
+  const { t } = useI18n();
+
+  const handleRetry = () => {
+    window.location.href = "https://gemini.google.com";
+  };
+
+  useEffect(() => {
+    const onOnline = () => {
+      window.location.href = "https://gemini.google.com";
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, []);
+
+  return (
+    <div className="glass-container offline-container">
+      <div className="offline-card">
+        <div className="offline-status-dot" />
+        <h2>{t("offlineTitle")}</h2>
+        <p>{t("offlineDesc")}</p>
+        <button className="sys-btn sys-btn-primary" onClick={handleRetry}>
+          {t("retryConnection")}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 function App() {
   const [windowLabel, setWindowLabel] = useState<string | null>(null);
@@ -15,8 +44,8 @@ function App() {
   useEffect(() => {
     setWindowLabel(appWindow.label);
 
-    invoke<{ language: string, start_at_startup: boolean }>("get_settings")
-      .then(s => {
+    invoke<{ language: string; start_at_startup: boolean }>("get_settings")
+      .then((s) => {
         setInitialLanguage(s.language);
         if (s.start_at_startup) enable().catch(console.error);
         else disable().catch(console.error);
@@ -24,22 +53,14 @@ function App() {
       .catch(() => setInitialLanguage("tr"));
   }, []);
 
-  const content = windowLabel === "settings" ? (
-    <div className="glass-container settings-page">
-      <Settings onClose={() => { }} />
-    </div>
-  ) : (
-    <div className="glass-container">
-      <div className="content full-content">
-        <iframe
-          src="https://gemini.google.com"
-          className="gemini-iframe"
-          title="Gemini"
-          allow="clipboard-read; clipboard-write; microphone"
-        />
+  const content =
+    windowLabel === "settings" ? (
+      <div className="glass-container settings-page">
+        <Settings onClose={() => {}} />
       </div>
-    </div>
-  );
+    ) : (
+      <OfflineFallback />
+    );
 
   return (
     <I18nProvider initialLanguage={initialLanguage}>

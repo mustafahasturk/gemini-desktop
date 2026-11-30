@@ -48,7 +48,7 @@ export const I18nProvider: React.FC<{ children: ReactNode, initialLanguage?: str
   };
 
   const currentTranslations = useMemo(() => {
-    const translations: Record<Language, any> = {
+    const translations: Record<Language, Record<string, string>> = {
       tr: trTranslations,
       az: azTranslations,
       en: enTranslations,
@@ -75,7 +75,7 @@ export const I18nProvider: React.FC<{ children: ReactNode, initialLanguage?: str
   }, [language]);
 
   const t = (key: TranslationKey): string => {
-    return currentTranslations[key] || key;
+    return currentTranslations[key] || enTranslations[key] || key;
   };
 
   return (
